@@ -1,5 +1,5 @@
 import {useRef,useState,useEffect} from 'react'
-import {definePluginApp,useRpc} from '@get-bb/plugin-sdk/app'
+import {definePluginApp,useRpc,useComposer} from '@get-bb/plugin-sdk/app'
 import type {rpcContract} from './server'
 import type {z} from 'zod'
 
@@ -41,7 +41,7 @@ export function Auto({threadId}:{threadId:string}){
   }
   const percent=(v:number|null)=>v===null?'unknown':v.toFixed(1)+'%'
   return <details style={{fontSize:13,padding:'8px 16px',borderBottom:'1px solid var(--border)'}}>
-    <summary style={{cursor:'pointer'}}>Astra Auto · Economy · {audit?.history[0] ? audit.history[0].auto?'Last request via Auto':'Last request outside Auto':'Route unknown'}{audit?.history[0]?' · '+audit.history[0].effort:''}</summary>
+    <summary style={{cursor:'pointer'}}>Astra Auto · Economy · {audit?.history[0] ? audit.history[0].auto?'Last request via Auto':'Auto origin unconfirmed':'Route unknown'}{audit?.history[0]?' · '+audit.history[0].effort:''}</summary>
     <p>Text only · Send starts a new Astra turn. BB may remember the model and effort.</p>
     <textarea aria-label="Auto prompt" rows={3} style={{width:'100%',padding:8,border:'1px solid var(--border)',borderRadius:6}}
       disabled={busy} placeholder="Describe the task…" maxLength={32000} value={text}
@@ -63,6 +63,45 @@ export function Auto({threadId}:{threadId:string}){
     </details>
   </details>
 }
-export default definePluginApp(app=>app.slots.experimental_threadHeaderRow({
+export function First(){
+  const c=useComposer()
+  const rpc=useRpc<typeof rpcContract>()
+  const lock=useRef(false)
+  const [note,setNote]=useState('')
+  async function send(){
+    if(lock.current||c.scope.kind!=='new-thread'||!c.scope.projectId)return
+    const projectId=c.scope.projectId
+    const env=c.selection?.environment
+    const prompt=c.text
+    if(c.selection?.providerId!=='codex') return setNote('Select Codex first')
+    if(!prompt.trim()||prompt.length>32000||c.attachmentCount)return setNote('Use a text prompt up to 32,000 characters')
+    if(env?.type==='provider'&&env.machine?.type!=='existing')return setNote('Select an existing machine')
+    const hostId=env?.type==='host'?env.hostId:env?.type==='provider'&&env.machine?.type==='existing'?env.machine.hostId:undefined
+    const environmentId=env?.type==='reuse'?env.environmentId:undefined
+    const unchanged=()=>c.scope.kind==='new-thread'&&c.scope.projectId===projectId&&c.text===prompt&&
+      c.selection?.providerId==='codex'&&JSON.stringify(c.selection.environment)===JSON.stringify(env)&&
+      !c.attachmentCount&&!c.isSubmitting&&!c.isSubmittingBlocked
+    lock.current=true
+    setNote('Checking quota…')
+    try{
+      const plan=await rpc.call('first',{projectId,prompt,...(hostId?{hostId}:{}),...(environmentId?{environmentId}:{})})
+      if(plan.blocked||!plan.model)return setNote('Paused · '+plan.reasons.at(-1))
+      if(!unchanged())return setNote('Draft changed. Check before sending.')
+      const applied=await c.setSelection({model:plan.model,reasoningLevel:plan.effort,serviceTier:'default'})
+      if(!unchanged()||applied.model!==plan.model||applied.reasoningLevel!==plan.effort||
+        (applied.serviceTier&&applied.serviceTier!=='default'))return setNote('Selection changed. Check before sending.')
+      setNote(plan.model+' · '+plan.effort)
+      await c.submit({experimental_data:{astraAuto:true}})
+    }catch{setNote('Check Codex, quota and delivery before retrying.')}
+    finally{lock.current=false}
+  }
+  return <div style={{display:'flex',gap:8,padding:6,fontSize:13}}>
+    <button onClick={send} type="button" style={{fontWeight:600}}>⚡ Send with Astra Auto</button>
+    <span role="status">{note||'Codex · Economy'}</span>
+  </div>
+}
+export default definePluginApp(app=>{
+  app.composer.customize({id:'first',scopes:['new-thread'],banners:[{id:'auto',component:First}]})
+  app.slots.experimental_threadHeaderRow({
   id:'astra-auto',order:5,component:({threadId})=><Auto key={threadId} threadId={threadId}/>
-}))
+})})

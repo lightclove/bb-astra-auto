@@ -10,6 +10,8 @@ Choose reasoning effort from the task, current context, recent token usage and t
 bb plugin install https://github.com/lightclove/bb-astra-auto
 ```
 
+In a new chat, select Codex, type a text prompt and click **Send with Astra Auto** in the composer banner. It sets the native pickers before submitting. BB may remember these defaults. The new chat has no earlier token samples. A native submission may lack plugin attribution in BB history.
+
 Open an idle Codex thread, expand **Astra Auto** under the header, and type a text prompt. **Preview** reads the signals without starting a turn. **Send with Auto** recalculates and starts one turn when allowed. Check the delivery status before retrying. The native composer, CLI, retries and other plugins bypass this policy. BB's dispatch hook in this release only permits proceed, wait or reject. BB may remember the last requested model and effort.
 
 ```mermaid

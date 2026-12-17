@@ -15,7 +15,10 @@ const result=z.object({
   blocked:z.boolean(),reasons:z.array(z.string()),
   delivery:z.enum(['preview','blocked','sent','queued','unavailable','uncertain','busy'])
 })
+const fresh=z.object({projectId:z.string().min(1),prompt:request.shape.prompt,
+  environmentId:z.string().min(1).optional(),hostId:z.string().min(1).optional()}).strict()
 export const rpcContract=defineRpcContract({
+  first:{input:fresh,output:result},
   diagnostics:{input:scope,output:z.object({
     history:z.array(z.object({seq:z.number(),auto:z.boolean(),model:z.string(),effort:z.string(),tier:z.string()})),
     fallback:z.string().nullable(),lastTokens:metric
@@ -72,6 +75,20 @@ export default function install(bb:BbPluginApi) {
     } finally { if(send) sending.delete(threadId) }
   }
   bb.rpc.register(rpcContract,{
+    first:async({projectId,hostId,environmentId,prompt})=>{
+      const machine=environmentId?(await environments.get({environmentId})).hostId:
+        hostId??(await bb.sdk.projects.get({projectId})).sources.find(s=>s.isDefault)?.hostId
+      if(!machine)throw Error('Select a machine first')
+      const [catalog,usage]=await Promise.all([
+        bb.sdk.providers.models({hostId:machine,projectId,providerId:'codex',signal:AbortSignal.timeout(8000)}),
+        system.usageLimits({hostId:machine,providerId:'codex',refresh:true,signal:AbortSignal.timeout(8000)})
+      ])
+      const limits=budget(usage.codex?.status==='ok'?usage.codex.windows:[])
+      const plan=decide(prompt,{context:null,last:null,...limits})
+      const route=pick(catalog.models,plan.effort)
+      if(!route||catalog.modelLoadError)throw Error('Astra unavailable')
+      return {...plan,...route,delivery:'preview' as const}
+    },
     diagnostics:async({threadId})=>{
       const rows=await threads.events.list({threadId,types:['client/turn/requested','provider/modelFallback','thread/tokenUsage/updated'],order:'desc',limit:'50'})
       const history=rows.flatMap(row=>row.type==='client/turn/requested'?[{
